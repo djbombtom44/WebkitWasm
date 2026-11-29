@@ -1,4 +1,4 @@
-name: Build WebkitWasm (pthread)
+name: Build Pthread WebKitWasm
 
 on:
   push:
@@ -6,83 +6,124 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      bib_jobs:
+        description: "Parallel ninja jobs for WebCore (keep low to avoid clang RSS OOM)"
+        required: true
+        default: "3"
+        type: string
+      clean_build:
+        description: "Wipe build/webcore before building (force clean configure + build)"
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
+  build-pthread:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      BIB_PTHREAD: "1"
+      BIB_JOBS: ${{ inputs.bib_jobs || '3' }}
+      EMSDK_VERSION: "6.0.0"
+      WEBKIT_PIN: "aec9d2ad958e716ab4bca4bf03007e6edac7323f"
 
     steps:
-      - name: Maximize Build Space
-        run: |
-          sudo rm -rf /usr/share/dotnet \
-                      /usr/local/lib/android \
-                      /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL
-          df -h
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux dependencies
+      - name: Install host prerequisites and fonts
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git curl cmake ninja-build make python3 pkg-config \
-            tar xz-utils unzip build-essential \
-            fonts-dejavu-core ca-certificates ripgrep
+            build-essential \
+            cmake \
+            ninja-build \
+            make \
+            pkg-config \
+            git \
+            curl \
+            tar \
+            xz-utils \
+            unzip \
+            python3 \
+            ripgrep \
+            ca-certificates \
+            fonts-dejavu-core
 
-      - name: Setup Node.js
+      - name: Setup Node.js and npm dependencies
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: "20"
+          cache: "npm"
 
-      - name: Restore third_party Cache (WebKit + emsdk + wasm-sysroot)
-        id: cache-third-party
+      - name: Install Node packages
+        run: npm ci
+
+      - name: Restore emsdk & wasm-sysroot cache
+        id: cache-sysroot
         uses: actions/cache@v4
         with:
-          path: third_party
-          key: ${{ runner.os }}-webkitwasm-tp-${{ hashFiles('tools/bootstrap.sh', 'tools/build-deps/**', 'src/patches/webkit-emscripten.patch') }}
+          path: |
+            third_party/emsdk
+            third_party/wasm-sysroot
+          key: webkitwasm-pthread-sysroot-${{ runner.os }}-${{ env.EMSDK_VERSION }}-${{ hashFiles('tools/bootstrap.sh', 'tools/build-deps/**') }}
+          restore-keys: |
+            webkitwasm-pthread-sysroot-${{ runner.os }}-${{ env.EMSDK_VERSION }}-
 
-      - name: Bootstrap WebKit & Wasm Dependencies
-        if: steps.cache-third-party.outputs.cache-hit != 'true'
+      - name: Bootstrap WebKit, emsdk (6.0.0), and pthread sysroot deps
         run: |
           set -o pipefail
           bash tools/bootstrap.sh 2>&1 | tee bootstrap.log
-          rm -rf third_party/build-deps \
-                 third_party/WebKit/.git \
-                 third_party/WebKit/LayoutTests \
-                 third_party/WebKit/JSTests \
-                 third_party/WebKit/PerformanceTests \
-                 third_party/WebKit/WebDriverTests \
-                 third_party/WebKit/ManualTests
+          rm -rf third_party/build-deps
           df -h
-          du -sh third_party/*
+          du -sh third_party/* 2>/dev/null || true
 
-      - name: Build WebCore & Embedder (pthread)
-        env:
-          BIB_JOBS: "3"
-          BIB_PTHREAD: "1"
+      - name: Restore incremental build/webcore cache
+        uses: actions/cache@v4
+        with:
+          path: build/webcore
+          key: webkitwasm-pthread-webcore-${{ runner.os }}-${{ env.WEBKIT_PIN }}-${{ hashFiles('tools/build-webcore.sh', 'src/embedder/**', 'src/patches/webkit-emscripten.patch') }}
+          restore-keys: |
+            webkitwasm-pthread-webcore-${{ runner.os }}-${{ env.WEBKIT_PIN }}-
+
+      - name: Clean build/webcore if requested
+        if: inputs.clean_build
+        run: rm -rf build/webcore build/embedder-fs
+
+      - name: Build pthread WebCore engine
         run: |
+          set -o pipefail
           mkdir -p build
-          bash tools/build-webcore.sh
+          BIB_PTHREAD=1 BIB_JOBS="${BIB_JOBS}" bash tools/build-webcore.sh
 
-      - name: Upload Build Logs on Failure
+      - name: Free third_party space before artifact upload
+        run: rm -rf third_party/WebKit third_party/build-deps
+
+      - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs-pthread
+          name: webkit-wasm-pthread-logs
           path: |
             bootstrap.log
             third_party/build-deps/*.log
             build/*.log
           if-no-files-found: ignore
 
-      - name: Upload Compiled Wasm & Web Assets
+      - name: Upload pthread engine artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: webkitwasm-pthread-dist
+          name: webkit-wasm-pthread-engine
           path: |
             build/webcore/bin/
             web/
-          retention-days: 14
+          if-no-files-found: error
