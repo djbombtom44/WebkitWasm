@@ -37,6 +37,14 @@ jobs:
       WEBKIT_PIN: "aec9d2ad958e716ab4bca4bf03007e6edac7323f"
 
     steps:
+      - name: Maximize runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet \
+                      /usr/local/lib/android \
+                      /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL
+          df -h
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -66,7 +74,34 @@ jobs:
           cache: "npm"
 
       - name: Install Node packages
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Patch webcore-deps.sh to build brotli before freetype
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("tools/build-deps/webcore-deps.sh")
+          text = p.read_text()
+          marker = 'echo "=== freetype (no harfbuzz first pass) ==="'
+          brotli_block = '''echo "=== brotli (for freetype woff2) ==="
+          if [ ! -f "$SYSROOT/lib/libbrotlidec.a" ]; then
+            fetch https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz brotli.tar.gz
+            unpack brotli.tar.gz brotli
+            cmake_build brotli brotli-build -DBROTLI_DISABLE_TESTS=ON
+          fi
+
+          '''
+          if "=== brotli (for freetype woff2) ===" not in text:
+              assert marker in text, f"Marker not found in {p}"
+              p.write_text(text.replace(marker, brotli_block + marker, 1))
+              print("Patched webcore-deps.sh with brotli before freetype")
+          PY
 
       - name: Restore emsdk & wasm-sysroot cache
         id: cache-sysroot
