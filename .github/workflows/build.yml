@@ -104,21 +104,20 @@ jobs:
               p.write_text(text)
               print("Patched webcore-deps.sh with brotli before freetype")
 
-          # Ensure libbrotlidec.pc pulls in libbrotlicommon when linking statically
+          pc_patch = '''
+          # LIBBROTLICOMMON_FIX
+          for pc_file in "$SYSROOT/lib/pkgconfig/libbrotlidec.pc" "$SYSROOT/lib/pkgconfig/freetype2.pc"; do
+            if [ -f "$pc_file" ] && ! grep -q -- "-lbrotlicommon" "$pc_file"; then
+              sed -i 's/-lbrotlidec/-lbrotlidec -lbrotlicommon/g' "$pc_file"
+            fi
+          done
+          '''
           for script in Path("tools/build-deps").glob("*.sh"):
               s = script.read_text()
-              if "--enable-libxml2" in s and "LIBBROTLICOMMON_FIX" not in s:
-                  fix = '''# LIBBROTLICOMMON_FIX
-          if [ -f "$SYSROOT/lib/pkgconfig/libbrotlidec.pc" ] && ! grep -q "libbrotlicommon" "$SYSROOT/lib/pkgconfig/libbrotlidec.pc"; then
-            sed -i 's/-lbrotlidec/-lbrotlidec -lbrotlicommon/g' "$SYSROOT/lib/pkgconfig/libbrotlidec.pc"
-          fi
-          if [ -f "$SYSROOT/lib/pkgconfig/freetype2.pc" ] && ! grep -q "lbrotlicommon" "$SYSROOT/lib/pkgconfig/freetype2.pc"; then
-            sed -i 's/-lbrotlidec/-lbrotlidec -lbrotlicommon/g' "$SYSROOT/lib/pkgconfig/freetype2.pc"
-          fi
-          '''
-                  s = s.replace("./configure", fix + "./configure", 1)
+              if "LIBBROTLICOMMON_FIX" not in s and "fontconfig" in s:
+                  s = s + pc_patch
                   script.write_text(s)
-                  print(f"Patched {script} to ensure -lbrotlicommon is linked with -lbrotlidec")
+                  print(f"Appended brotli pkg-config patch to {script}")
           PY
 
       - name: Restore emsdk & wasm-sysroot cache
@@ -128,9 +127,9 @@ jobs:
           path: |
             third_party/emsdk
             third_party/wasm-sysroot
-          key: webkitwasm-pthread-sysroot-v2-${{ runner.os }}-${{ env.EMSDK_VERSION }}-${{ hashFiles('tools/bootstrap.sh', 'tools/build-deps/**') }}
+          key: webkitwasm-pthread-sysroot-v3-${{ runner.os }}-${{ env.EMSDK_VERSION }}-${{ hashFiles('tools/bootstrap.sh', 'tools/build-deps/**') }}
           restore-keys: |
-            webkitwasm-pthread-sysroot-v2-${{ runner.os }}-${{ env.EMSDK_VERSION }}-
+            webkitwasm-pthread-sysroot-v3-${{ runner.os }}-${{ env.EMSDK_VERSION }}-
 
       - name: Bootstrap WebKit, emsdk (6.0.0), and pthread sysroot deps
         run: |
