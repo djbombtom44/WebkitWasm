@@ -1,0 +1,67 @@
+name: Build WebkitWasm
+
+on:
+  push:
+    branches: [ main, non-pthread ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Maximize Build Space (Free ~20GB+)
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl cmake ninja-build make python3 pkg-config tar xz-utils unzip build-essential
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Restore third_party Cache (WebKit + emsdk + sysroot)
+        id: cache-third-party
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: ${{ runner.os }}-webkitwasm-tp-${{ hashFiles('tools/bootstrap.sh', 'tools/build-deps/**', 'src/patches/webkit-emscripten.patch') }}
+
+      - name: Bootstrap WebKit & Wasm Dependencies
+        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        run: |
+          bash tools/bootstrap.sh
+          # Strip WebKit tests and .git history so third_party fits well under GitHub's 10GB cache limit
+          rm -rf third_party/WebKit/.git \
+                 third_party/WebKit/LayoutTests \
+                 third_party/WebKit/JSTests \
+                 third_party/WebKit/PerformanceTests \
+                 third_party/WebKit/WebDriverTests \
+                 third_party/WebKit/ManualTests
+          du -sh third_party/*
+
+      - name: Build WebCore & Embedder (pthread / main)
+        run: bash tools/build-webcore.sh
+
+      - name: Upload Compiled Wasm & Web Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkitwasm-dist-${{ github.ref_name }}
+          path: |
+            build/webcore/bin/
+            web/
+          retention-days: 14
