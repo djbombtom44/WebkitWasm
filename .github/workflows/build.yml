@@ -57,6 +57,7 @@ jobs:
             ninja-build \
             make \
             pkg-config \
+            gperf \
             git \
             curl \
             tar \
